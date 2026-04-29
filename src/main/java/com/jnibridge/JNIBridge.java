@@ -1,7 +1,6 @@
 package com.jnibridge;
 
 import com.jnibridge.annotations.DiscardPolymorphism;
-import com.jnibridge.exception.JniBridgeException;
 import com.jnibridge.generator.compose.jni.ClassInfoJNIComposer;
 import com.jnibridge.generator.compose.jni.helper.JniBridgeExceptionComposer;
 import com.jnibridge.generator.compose.jni.helper.JniBridgeHandleComposer;
@@ -10,14 +9,10 @@ import com.jnibridge.generator.model.ClassInfo;
 import com.jnibridge.generator.model.extractor.ClassInfoExtractor;
 import com.jnibridge.generator.scanner.ClassScanner;
 import com.jnibridge.nativeaccess.IPointer;
+import com.jnibridge.utils.FileWriterUtils;
 import com.jnibridge.utils.ResourceUtils;
 import org.jetbrains.annotations.NotNull;
 
-import java.io.File;
-import java.io.FileWriter;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
@@ -34,7 +29,6 @@ import java.util.stream.Collectors;
  * @author Fitor Avdiji
  * @version 1.0.0
  */
-@SuppressWarnings("ResultOfMethodCallIgnored")
 public class JNIBridge {
 
     /**
@@ -115,47 +109,18 @@ public class JNIBridge {
             Path actualPath = outPath.resolve(classPackageAsPath);
 
             // compose and write the jni-file...
-            final String fullFilename = String.format("%s/%s", actualPath, ResourceUtils.getFilename(clazz, "jni", "cpp"));
-            try {
-                Files.createDirectories(actualPath);
-
-                Path fullPath = actualPath.resolve(ResourceUtils.getFilename(clazz, "jni", "cpp"));
-                String newContent = new ClassInfoJNIComposer(classMapping.getValue()).compose();
-
-                if (Files.exists(fullPath)) {
-                    String existingContent = new String(Files.readAllBytes(fullPath), StandardCharsets.UTF_8);
-
-                    // Do not modify files with unchanged content so CMake does not recompile
-                    if (existingContent.equals(newContent)) {
-                        continue;
-                    }
-                }
-
-                Files.write(fullPath, newContent.getBytes(StandardCharsets.UTF_8));
-            } catch (IOException e) {
-                throw new JniBridgeException(String.format("Unable to create file: %s", fullFilename), e);
-            }
+            FileWriterUtils.writeIfModified(actualPath, ResourceUtils.getFilename(clazz, "jni", "cpp"), new ClassInfoJNIComposer(classMapping.getValue()).compose());
         }
     }
 
     /**
      * Generate the file, which the JNIBridge uses internally, to handle mapping logic.
      */
-    @SuppressWarnings("ResultOfMethodCallIgnored")
     private static void generateJniBridgeHandle(@NotNull final Path outPath, Collection<String> allNativeIncludes) {
         final Path internalPath = Paths.get(outPath.toString(), "internal");
-        internalPath.toFile().mkdirs();
-
-        // generate filenames of the internals
-        final String ptrWrapperFilename = String.format("%s/%s", internalPath, JniBridgeHandleComposer.INTERNAL_FILENAME);
 
         // create the corresponding internal files...
-        try (FileWriter jniHandleWriter = new FileWriter(ptrWrapperFilename)
-        ) {
-            jniHandleWriter.write(new JniBridgeHandleComposer(allNativeIncludes).compose());
-        } catch (IOException e) {
-            throw new JniBridgeException(String.format("Unable to create file: %s", ptrWrapperFilename), e);
-        }
+        FileWriterUtils.writeIfModified(internalPath, JniBridgeHandleComposer.INTERNAL_FILENAME, new JniBridgeHandleComposer(allNativeIncludes).compose());
     }
 
     /**
@@ -163,13 +128,8 @@ public class JNIBridge {
      */
     private static void generateJniBridgeExceptionHandler(@NotNull final Path outPath) {
         final Path internalPath = Paths.get(outPath.toString(), "internal");
-        internalPath.toFile().mkdirs();
 
-        try (FileWriter jniExceptionWriter = new FileWriter(String.format("%s/%s", internalPath, JniBridgeExceptionComposer.FILENAME))) {
-            jniExceptionWriter.write(new JniBridgeExceptionComposer().compose());
-        } catch (IOException e) {
-            throw new JniBridgeException("Unable to create JNIBridge exception-handler", e);
-        }
+        FileWriterUtils.writeIfModified(internalPath, JniBridgeExceptionComposer.FILENAME, new JniBridgeExceptionComposer().compose());
     }
 
     /**
@@ -180,7 +140,6 @@ public class JNIBridge {
      */
     private static void generatePolymorphicHelpers(@NotNull final Path outPath, Collection<ClassInfo> iPointerClasses) {
         final Path internalPath = Paths.get(outPath.toString(), "internal/polymorphism");
-        internalPath.toFile().mkdirs();
 
         List<String> convenienceHeaderIncludes = new ArrayList<>();
         for (ClassInfo classInfo : iPointerClasses) {
@@ -190,16 +149,8 @@ public class JNIBridge {
             String filename = String.format("%s.helper.jni.hpp", classInfo.getFullCType());
             filename = filename.replace("::", "_").replace("<", "_").replace(">", "");
 
-            final String fullFilename = String.format("%s/%s", internalPath, filename);
-
-            try (FileWriter rawPolymorphicHelperWriter = new FileWriter(fullFilename)) {
-                rawPolymorphicHelperWriter.write(new PolymorphicHelperComposer(classInfo).compose());
-
-            } catch (IOException e) {
-                throw new JniBridgeException("Unable to create polymorphic helper", e);
-            } finally {
-                convenienceHeaderIncludes.add(String.format("#include \"polymorphism/%s\"", filename));
-            }
+            FileWriterUtils.writeIfModified(internalPath, filename, new PolymorphicHelperComposer(classInfo).compose());
+            convenienceHeaderIncludes.add(String.format("#include \"polymorphism/%s\"", filename));
         }
         generatePolymorphicHelperConvenienceHeader(outPath, convenienceHeaderIncludes);
     }
@@ -212,20 +163,12 @@ public class JNIBridge {
      */
     private static void generatePolymorphicHelperConvenienceHeader(@NotNull final Path outPath, @NotNull final Collection<String> includes) {
         final Path internalPath = Paths.get(outPath.toString(), "internal");
-        internalPath.toFile().mkdirs();
 
-        final String filename = String.format("%s/%s", internalPath, PolymorphicHelperComposer.FILENAME);
-        try (FileWriter headerWriter = new FileWriter(filename)) {
+        final StringBuilder result = new StringBuilder();
+        result.append("#pragma once\n");
+        includes.forEach(include -> result.append("\n").append(include));
 
-            final StringBuilder result = new StringBuilder();
-            result.append("#pragma once\n");
-            includes.forEach(include -> result.append("\n").append(include));
-
-            headerWriter.write(result.toString());
-
-        } catch (IOException e) {
-            throw new JniBridgeException("Unable to create convenience header for polymorphic helpers", e);
-        }
+        FileWriterUtils.writeIfModified(internalPath, PolymorphicHelperComposer.FILENAME, result.toString());
     }
 
     /**
@@ -236,27 +179,9 @@ public class JNIBridge {
     private static void generateCustomJNIFiles(@NotNull final Map<Path, String> customFiles) {
         for (final Map.Entry<Path, String> entry : customFiles.entrySet()) {
             final Path filePath = entry.getKey();
-            final File outFile = filePath.toFile();
 
-            // 1. Create parent directories
-            final File parentDir = outFile.getParentFile();
-            if (parentDir != null && !parentDir.exists()) {
-                if (!parentDir.mkdirs() && !parentDir.exists()) {
-                    throw new JniBridgeException(
-                            "Unable to create directories: " + parentDir.getAbsolutePath()
-                    );
-                }
-            }
-
-            // 2. Write file at the correct path
-            try (FileWriter writer = new FileWriter(outFile)) {
-                final String content = ResourceUtils.load(entry.getValue());
-                writer.write(content);
-            } catch (IOException e) {
-                throw new JniBridgeException(
-                        "Unable to create file: " + outFile.getAbsolutePath(), e
-                );
-            }
+            final String content = ResourceUtils.load(entry.getValue());
+            FileWriterUtils.writeIfModified(filePath.getParent(), filePath.toFile().getName(), content);
         }
     }
 }
