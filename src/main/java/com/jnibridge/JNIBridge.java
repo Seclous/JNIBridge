@@ -16,6 +16,8 @@ import org.jetbrains.annotations.NotNull;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
@@ -111,12 +113,25 @@ public class JNIBridge {
             Class<?> clazz = classMapping.getKey();
             Path classPackageAsPath = Paths.get(clazz.getPackage().getName().replace(".", "/"));
             Path actualPath = outPath.resolve(classPackageAsPath);
-            actualPath.toFile().mkdirs();
 
             // compose and write the jni-file...
             final String fullFilename = String.format("%s/%s", actualPath, ResourceUtils.getFilename(clazz, "jni", "cpp"));
-            try (FileWriter writer = new FileWriter(fullFilename)) {
-                writer.write(new ClassInfoJNIComposer(classMapping.getValue()).compose());
+            try {
+                Files.createDirectories(actualPath);
+
+                Path fullPath = actualPath.resolve(ResourceUtils.getFilename(clazz, "jni", "cpp"));
+                String newContent = new ClassInfoJNIComposer(classMapping.getValue()).compose();
+
+                if (Files.exists(fullPath)) {
+                    String existingContent = new String(Files.readAllBytes(fullPath), StandardCharsets.UTF_8);
+
+                    // Do not modify files with unchanged content so CMake does not recompile
+                    if (existingContent.equals(newContent)) {
+                        continue;
+                    }
+                }
+
+                Files.write(fullPath, newContent.getBytes(StandardCharsets.UTF_8));
             } catch (IOException e) {
                 throw new JniBridgeException(String.format("Unable to create file: %s", fullFilename), e);
             }
